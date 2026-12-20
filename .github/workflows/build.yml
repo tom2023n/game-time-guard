@@ -16,13 +16,17 @@ jobs:
         shell: cmd
         run: |
           chcp 65001
+          if not exist GameGuard.ico (
+            echo 缺少 GameGuard.ico
+            exit /b 1
+          )
           set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
           if not exist "%CSC%" (
             echo 找不到 csc.exe
             exit /b 1
           )
-          "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /out:GameGuard.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll GameGuard.cs
+          "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /win32icon:GameGuard.ico /out:GameGuard.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll GameGuard.cs
           if errorlevel 1 exit /b 1
           if not exist GameGuard.exe (
             echo 编译后没有生成 GameGuard.exe
@@ -34,14 +38,20 @@ jobs:
         run: |
           $required = @(
             "GameGuard.cs",
+            "GameGuard.ico",
             "build.bat",
-            "install.bat",
-            "register_task.ps1",
-            "uninstall.bat",
             "README.md",
             "README.txt",
             "LICENSE"
           )
           foreach ($f in $required) {
             if (-not (Test-Path -LiteralPath $f)) { throw "缺少文件: $f" }
+          }
+          $obsolete = @("install.bat", "uninstall.bat", "register_task.ps1")
+          foreach ($f in $obsolete) {
+            if (Test-Path -LiteralPath $f) { throw "不应再包含旧脚本: $f" }
+          }
+          $build = Get-Content -LiteralPath "build.bat" -Raw
+          if ($build -notmatch [regex]::Escape("/win32icon:GameGuard.ico")) {
+            throw "build.bat 未使用 /win32icon:GameGuard.ico"
           }

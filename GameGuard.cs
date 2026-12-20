@@ -18,7 +18,14 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using System.Reflection;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("游戏时间守护 GameGuard")]
+[assembly: AssemblyProduct("游戏时间守护 GameGuard")]
+[assembly: AssemblyDescription("限制孩子在电脑上玩游戏的时间")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace GameGuard
 {
@@ -373,7 +380,7 @@ namespace GameGuard
             c.ExcludePaths = SplitList(@"\Epic Games\Launcher\;\Riot Games\Riot Client\;\steamapps\common\Steamworks Shared\");
             c.Launchers = SplitList(
                 "steam.exe;steamwebhelper.exe;wegame.exe;tgp_daemon.exe;EpicGamesLauncher.exe;EpicWebHelper.exe;" +
-                "RiotClientServices.exe;Battle.net.exe;EADesktop.exe;upc.exe;UbisoftConnect.exe;GalaxyClient.exe;HYP.exe;MinecraftLauncher.exe");
+                "RiotClientServices.exe;Battle.net.exe;EADesktop.exe;upc.exe;UbisoftConnect.exe;GalaxyClient.exe;HYP.exe;MinecraftLauncher.exe;xunyou.exe");
             return c;
         }
 
@@ -1253,6 +1260,14 @@ namespace GameGuard
             tabs.TabPages.Add(BuildPlatformTab());
             tabs.TabPages.Add(BuildBonusTab(childUser));
 
+            Button uninstall = new Button();
+            uninstall.Text = "卸载本软件…";
+            uninstall.Location = Dpi.P(10, 552);
+            uninstall.Size = Dpi.Z(130, 36);
+            uninstall.ForeColor = Color.DarkRed;
+            uninstall.Click += delegate { DoUninstall(); };
+            Controls.Add(uninstall);
+
             Button save = new Button();
             save.Text = "保存";
             save.Location = Dpi.P(460, 552);
@@ -1572,6 +1587,17 @@ namespace GameGuard
             lblUsed.Text = string.Format("今天（{0}）额度 {1}，已玩 {2}", Fmt.DayNames[(int)today.DayOfWeek],
                 Fmt.Span(limit * 60.0), Fmt.Span(used));
             numBonus.Value = Math.Max(-600, Math.Min(600, cfg.BonusMinutes(u, today)));
+        }
+
+        void DoUninstall()
+        {
+            if (MessageBox.Show("确定要卸载游戏时间守护吗？\n卸载后所有账户都不再受限制。", "卸载",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            bool del = MessageBox.Show("要同时删除规则设置和游戏记录吗？\n（选“否”会保留，以后重新安装可以继续用）", "卸载",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            Installer.Uninstall(del);
+            MessageBox.Show("已卸载。", "游戏时间守护", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Close();
         }
 
         void DoSave()
@@ -1954,6 +1980,278 @@ namespace GameGuard
     }
 
     // ------------------------------------------------------------------
+    //  安装 / 卸载（让家长下载一个 exe 双击就能装好）
+    // ------------------------------------------------------------------
+    static class Installer
+    {
+        public const string Version = "1.2";
+
+        public static string InstallDir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GameGuard"); }
+        }
+        public static string InstalledExe { get { return Path.Combine(InstallDir, "GameGuard.exe"); } }
+        public static bool IsInstalled { get { return File.Exists(InstalledExe); } }
+
+        public static bool RunningFromInstallDir
+        {
+            get
+            {
+                return string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(InstalledExe),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        static string ShortcutPath
+        {
+            get
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                    "游戏时间守护 - 家长设置.lnk");
+            }
+        }
+
+        public static int Run(string exe, string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process p = Process.Start(psi))
+                {
+                    p.WaitForExit(30000);
+                    return p.HasExited ? p.ExitCode : -1;
+                }
+            }
+            catch { return -1; }
+        }
+
+        static string Sys(string exe) { return Path.Combine(Environment.SystemDirectory, exe); }
+
+        static void KillOtherInstances()
+        {
+            Run(Sys("schtasks.exe"), "/end /tn GameGuard");
+            Run(Sys("schtasks.exe"), "/end /tn GameGuardEnforcer");
+            int me = Process.GetCurrentProcess().Id;
+            foreach (Process p in Process.GetProcessesByName("GameGuard"))
+            {
+                try { if (p.Id != me) { p.Kill(); p.WaitForExit(3000); } } catch { }
+                p.Dispose();
+            }
+        }
+
+        static string TaskXml(bool system, string exe, string args)
+        {
+            string start = DateTime.Now.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm:ss");
+            string trigger1 = system ? "<BootTrigger><Enabled>true</Enabled></BootTrigger>"
+                                     : "<LogonTrigger><Enabled>true</Enabled></LogonTrigger>";
+            string principal = system
+                ? "<Principal id=\"Author\"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal>"
+                : "<Principal id=\"Author\"><GroupId>S-1-5-32-545</GroupId><RunLevel>LeastPrivilege</RunLevel></Principal>";
+            return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+                "<RegistrationInfo><Description>游戏时间守护</Description></RegistrationInfo>" +
+                "<Triggers>" + trigger1 +
+                "<TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>" +
+                "<StartBoundary>" + start + "</StartBoundary><Enabled>true</Enabled></TimeTrigger>" +
+                "</Triggers>" +
+                "<Principals>" + principal + "</Principals>" +
+                "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" +
+                "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
+                "<StartWhenAvailable>true</StartWhenAvailable><AllowStartOnDemand>true</AllowStartOnDemand>" +
+                "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled><Hidden>false</Hidden></Settings>" +
+                "<Actions Context=\"Author\"><Exec><Command>" + System.Security.SecurityElement.Escape(exe) + "</Command>" +
+                "<Arguments>" + args + "</Arguments></Exec></Actions>" +
+                "</Task>";
+        }
+
+        static void CreateTask(string name, bool system, string args)
+        {
+            string xml = Path.Combine(Path.GetTempPath(), "GameGuard_" + name + ".xml");
+            File.WriteAllText(xml, TaskXml(system, InstalledExe, args), Encoding.Unicode);
+            int rc = Run(Sys("schtasks.exe"), "/create /tn " + name + " /xml \"" + xml + "\" /f");
+            try { File.Delete(xml); } catch { }
+            if (rc != 0) throw new Exception("创建计划任务 " + name + " 失败（代码 " + rc + "）");
+        }
+
+        static void CreateShortcut()
+        {
+            try
+            {
+                Type t = Type.GetTypeFromProgID("WScript.Shell");
+                object sh = Activator.CreateInstance(t);
+                object lnk = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { ShortcutPath });
+                Type lt = lnk.GetType();
+                lt.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { InstalledExe });
+                lt.InvokeMember("Arguments", BindingFlags.SetProperty, null, lnk, new object[] { "/settings" });
+                lt.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "游戏时间守护 - 家长设置" });
+                lt.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
+            }
+            catch { }
+        }
+
+        /// <summary>在管理员权限下执行安装。limitUser = true：这个账户也要限制</summary>
+        public static void Install(bool limitUser, string user)
+        {
+            KillOtherInstances();
+
+            Directory.CreateDirectory(InstallDir);
+            if (!RunningFromInstallDir)
+            {
+                Exception last = null;
+                for (int i = 0; i < 10; i++)
+                {
+                    try { File.Copy(Application.ExecutablePath, InstalledExe, true); last = null; break; }
+                    catch (Exception ex) { last = ex; Thread.Sleep(500); }
+                }
+                if (last != null) throw new Exception("复制程序失败：" + last.Message);
+            }
+
+            Directory.CreateDirectory(Paths.UsageDir);
+            Run(Sys("icacls.exe"), "\"" + Paths.UsageDir + "\" /grant *S-1-5-32-545:(OI)(CI)M");
+
+            Config c = Config.Load();
+            string who = user.ToLowerInvariant();
+            c.ExemptUsers.Remove(who);
+            if (!limitUser) c.ExemptUsers.Add(who);
+            c.Save();
+
+            CreateTask("GameGuard", false, "/monitor");
+            CreateTask("GameGuardEnforcer", true, "/enforce");
+            Run(Sys("schtasks.exe"), "/run /tn GameGuardEnforcer");
+            CreateShortcut();
+            Log.Write(user, "安装 / 更新 游戏时间守护 " + Version);
+        }
+
+        /// <summary>在管理员权限下卸载</summary>
+        public static void Uninstall(bool deleteData)
+        {
+            Run(Sys("schtasks.exe"), "/delete /tn GameGuard /f");
+            Run(Sys("schtasks.exe"), "/delete /tn GameGuardEnforcer /f");
+            KillOtherInstances();
+            try { if (File.Exists(ShortcutPath)) File.Delete(ShortcutPath); } catch { }
+            if (deleteData) { try { Directory.Delete(Paths.DataDir, true); } catch { } }
+
+            // 程序自己正在运行，删不掉自己：交给一个延迟执行的命令
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Sys("cmd.exe"),
+                    "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + InstallDir + "\"");
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(psi);
+            }
+            catch { }
+        }
+    }
+
+    // 安装向导（家长双击下载的 exe 时出现）
+    class SetupForm : Form
+    {
+        readonly RadioButton rbLimit, rbExempt;
+
+        public SetupForm()
+        {
+            AutoScaleMode = AutoScaleMode.None;
+            Text = "游戏时间守护 " + Installer.Version + " - 安装";
+            Font = new Font("Microsoft YaHei UI", 10F);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.White;
+            ClientSize = Dpi.Z(560, 440);
+
+            Label title = new Label();
+            title.Text = "⏰ 游戏时间守护";
+            title.Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Bold);
+            title.ForeColor = Color.FromArgb(46, 120, 67);
+            title.Location = Dpi.P(24, 18);
+            title.Size = Dpi.Z(510, 44);
+            Controls.Add(title);
+
+            Label sub = new Label();
+            sub.Text = "限制孩子在电脑上玩游戏的时间：按星期设置时长、到点前提醒、时间到自动关闭游戏。";
+            sub.ForeColor = Color.DimGray;
+            sub.Location = Dpi.P(26, 66);
+            sub.Size = Dpi.Z(510, 48);
+            Controls.Add(sub);
+
+            if (Installer.IsInstalled)
+            {
+                Label inst = new Label();
+                inst.Text = "这台电脑已经装过游戏时间守护。点“安装”会更新程序，原来的规则和家长密码都会保留。";
+                inst.ForeColor = Color.FromArgb(180, 100, 0);
+                inst.Location = Dpi.P(26, 116);
+                inst.Size = Dpi.Z(510, 48);
+                Controls.Add(inst);
+            }
+
+            GroupBox g = new GroupBox();
+            g.Text = "孩子用哪个 Windows 账户玩游戏？";
+            g.Location = Dpi.P(24, 170);
+            g.Size = Dpi.Z(512, 130);
+            Controls.Add(g);
+
+            rbLimit = new RadioButton();
+            rbLimit.Text = "就是现在登录的这个账户（" + Environment.UserName + "）\n—— 这个账户也要限制";
+            rbLimit.Location = Dpi.P(18, 30);
+            rbLimit.Size = Dpi.Z(480, 46);
+            rbLimit.Checked = true;
+            g.Controls.Add(rbLimit);
+
+            rbExempt = new RadioButton();
+            rbExempt.Text = "孩子有自己的账户 —— 现在这个是家长账户，不限制";
+            rbExempt.Location = Dpi.P(18, 82);
+            rbExempt.Size = Dpi.Z(480, 30);
+            g.Controls.Add(rbExempt);
+
+            Label note = new Label();
+            note.Text = "点“安装”后 Windows 会询问是否允许更改，请点“是”。\n安装完成后会让你设置规则和家长密码。";
+            note.ForeColor = Color.DimGray;
+            note.Location = Dpi.P(26, 312);
+            note.Size = Dpi.Z(510, 50);
+            Controls.Add(note);
+
+            Button ok = new Button();
+            ok.Text = "安装";
+            ok.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold);
+            ok.Location = Dpi.P(310, 380);
+            ok.Size = Dpi.Z(110, 40);
+            ok.Click += delegate { StartInstall(); };
+            Controls.Add(ok);
+
+            Button cancel = new Button();
+            cancel.Text = "取消";
+            cancel.Location = Dpi.P(428, 380);
+            cancel.Size = Dpi.Z(108, 40);
+            cancel.Click += delegate { Close(); };
+            Controls.Add(cancel);
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
+
+        void StartInstall()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath,
+                    "/install " + (rbLimit.Checked ? "limit" : "exempt") + " \"" + Environment.UserName + "\"");
+                psi.Verb = "runas";
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+                Close();
+            }
+            catch (Win32Exception)
+            {
+                MessageBox.Show("需要点“是”允许安装才能继续。", "游戏时间守护", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     //  入口
     // ------------------------------------------------------------------
     static class Program
@@ -1976,6 +2274,48 @@ namespace GameGuard
             };
 
             string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+
+            if (mode == "/install")
+            {
+                bool limit = args.Length > 1 && args[1].ToLowerInvariant() == "limit";
+                string instUser = args.Length > 2 ? args[2] : Environment.UserName;
+                if (!IsAdmin())
+                {
+                    MessageBox.Show("安装需要管理员权限。", "游戏时间守护", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                try
+                {
+                    Installer.Install(limit, instUser);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("安装没有完成：\n" + ex.Message, "游戏时间守护", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                Config ic = Config.Load();
+                if (ic.HasPassword)
+                {
+                    // 更新安装：规则和家长密码都保留
+                    MessageBox.Show("更新完成！原来的规则和家长密码都保留了。", "游戏时间守护",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Installer.Run(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), "/run /tn GameGuard");
+                    return;
+                }
+                MessageBox.Show("安装完成！\n\n接下来请设置每天能玩多久，保存时会让你设置家长密码。\n\n" +
+                    "以后打开设置：开始菜单 →“游戏时间守护 - 家长设置”，\n或者右键屏幕右下角的时钟图标。",
+                    "游戏时间守护", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Application.Run(new SettingsForm(instUser));
+                Installer.Run(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), "/run /tn GameGuard");
+                return;
+            }
+
+            // 家长双击下载的 exe（不是装好的那份）：显示安装向导
+            if (mode == "" && !Installer.RunningFromInstallDir)
+            {
+                Application.Run(new SetupForm());
+                return;
+            }
 
             if (mode == "/enforce")
             {
