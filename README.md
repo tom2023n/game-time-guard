@@ -1,208 +1,167 @@
-# 游戏时间守护 GameTimeGuard
+# 游戏时间守护 GameGuard
 
-给家里电脑用的游戏时间管理工具。它在后台记住孩子今天玩了多久，快到点时提醒，时间用完或不在允许时段时，先等 30 秒，再结束游戏进程。
+给家里 Windows 电脑用的儿童游戏时长管理工具。它在孩子账户的右下角显示托盘时钟，只在游戏真正运行时计时；快到点会提醒，时间用完或不在允许时段时，先给一段保存时间，再关闭游戏。
 
-这是 0.2.0。协议是 [MIT](LICENSE)。
+本仓库现在是一套**自包含的 C# 实现**：一个 `GameGuard.cs`，加上安装、编译、计划任务和卸载脚本。用 Windows 自带的 .NET Framework 编译器 `csc.exe` 就能生成 `GameGuard.exe`，家长电脑上不必另外安装 Visual Studio、.NET SDK 或其他运行库。
 
-## 它管什么
+协议是 [MIT](LICENSE)。离线说明另见 [README.txt](README.txt)。
 
-默认先管这三样，和家里以前那套每分钟运行的脚本一致：
+## 核心特性
 
-- Steam 里 `steamapps\common` 下的游戏（Steam 客户端自己挂在后台不算）
-- WeGame 和它目录里的游戏
-- 三角洲行动
+- **零外部依赖。** 编译只用系统自带的 `csc.exe`（.NET Framework 4.x）。Windows 10 / 11 一般已经带好；若提示找不到编译器，到「启用或关闭 Windows 功能」里打开 .NET Framework 4.8。
+- **4 个标签的图形设置。** 家长设置窗口分为「时间规则」「游戏识别」「平台与账户」「今日加时」。
+- **系统托盘监控。** 孩子登录后，右下角出现时钟图标：绿色表示时间充足，橙色表示剩余不足 15 分钟，红色表示今天不能再玩。Windows 11 可能把图标收在任务栏的 `^` 里。
+- **三种时间限制一起生效。**
+  - 按星期设置每天可以玩多少分钟（默认周一到周五 120 分钟，周六、周日 180 分钟；设为 0 表示当天不能玩）
+  - 可选的允许时段，例如 `08:00`–`21:30`，也支持跨午夜
+  - 到点后的保存倒计时（默认 60 秒），以及剩余 15 / 5 / 1 分钟的弹窗和提示音
+- **家长密码。** 打开设置、临时加时、退出程序都要输入家长密码。密码用 PBKDF2 加盐保存，配置文件里没有明文。
+- **防篡改签名。** 配置文件和用时记录带 HMAC 签名。手动改文件会被发现：配置校验失败时恢复默认规则；用时记录被改时，当天基础额度按已用完处理。
+- **计划任务守护。** 安装后会注册两个任务：
+  - `GameGuard`：用户登录时启动托盘监控，并每分钟检查一次；程序被结束后会自动再拉起来
+  - `GameGuardEnforcer`：以 SYSTEM 身份运行，负责关闭以管理员权限启动、普通权限关不掉的游戏（例如带反作弊的三角洲行动）
 
-还可以打开：Epic、战网 / 暴雪、网易游戏、米哈游 / HoYoverse（原神、星穹铁道、绝区零等）、常见腾讯 PC 游戏。也可以自己加一个文件夹或某个 exe。
+游戏识别同时看两件事：进程名（如 `cs2.exe`、`YuanShen.exe`），以及安装路径关键字（如 `steamapps\common`、`WeGameApps`、`Epic Games`）。只开着 Steam / WeGame 默认不计时。时间用完后，还可以一并关闭并禁止再打开这些启动器。
 
-识别看的是安装路径和数字签名里的发行方，不是 exe 文件名。把 `game.exe` 改名成别的，只要还在原来的目录里，照样算。微信、QQ、网易云音乐不会被算进去。
+## 编译前请先改签名密钥
 
-每天共用一个额度。默认周日 180 分钟，其他日子 120 分钟，全天都可以玩。允许时段可以之后再设，例如每天 18:00–21:00。临时加时 15 / 30 / 60 分钟，只对今天有效，要家长密码。
+打开 `GameGuard.cs`，找到这一行：
 
-## 家长密码是唯一的开关
+```csharp
+const string Secret = "GameGuard-change-me-7f3a91c2-d84e";
+```
 
-暂停、停止、退出、卸载和改设置都要家长密码。托盘里可以直接「暂停 30 分钟」「停止保护」或「退出程序」。退出后保护不再限制游戏，开始菜单里的「游戏时间守护」可以再打开，用密码恢复。
+这是仓库里的占位字符串，**不是**给正式使用的密钥。请在运行 `build.bat` 或 `install.bat` **之前**，把它改成你自己随便打的一长串字符，让每台电脑上的签名都不一样。改完后重新编译。已经装过旧版本的话，改密钥后需要重新保存一次家长设置，否则旧配置会因签名对不上而被当成默认规则。
 
-服务管理器、`sc`、任务管理器、结束进程和直接删记录，会被尽量拦住：服务的访问权限不给管理员停止或删除，进程拒绝普通的结束请求，数据和程序目录由 SYSTEM 拥有并拒绝管理员改写。主服务旁边还有一个看门狗服务，以及每分钟以 SYSTEM 运行的计划任务；主服务被停掉或删掉时，它们会把它装回去并重新启动。
+不要把改过的真实密钥提交回公开仓库。
 
-这些挡不住一个下了决心、又知道怎么取得所有权或打开调试权限的管理员。那样做会留下只追加的签名记录，下次打开时托盘会请家长输入密码才能关掉提示，并把服务中断期间的时间补进今天的额度。看不准孩子当时有没有在玩时，默认记 30 分钟罚时，也可以在设置里改成把整段中断都算上。
+## 快速安装
 
-孩子的账户是管理员还是标准用户都可以用，不需要为了安装去改账户类型。当前账户是管理员时，程序会说明上面这些限度，不会拦住你继续用。
+1. 用家长账户登录 Windows。
+2. 按上一节改好 `GameGuard.cs` 里的 `Secret`。
+3. 把整个文件夹复制到电脑上。
+4. 右键 `install.bat`，选择「以管理员身份运行」。
 
-密码只用 PBKDF2-SHA256 加盐保存，没有明文，也没有万能密码。安装时请家长在场，亲自设密码。
+安装脚本会依次做这些事：
 
-## 如果仍然想给孩子用标准账户
+- 若还没有 `GameGuard.exe`，先调用 `build.bat` 编译
+- 把程序复制到 `C:\Program Files\GameGuard`
+- 在 `C:\ProgramData\GameGuard` 准备配置目录和用时记录目录
+- 询问：孩子是不是直接用当前这个账户玩游戏
+  - 选 **Y**：当前账户也会被限制，请务必设置家长密码
+  - 选 **N**：当前家长账户加入「不受限制的账户」，适合孩子另有标准用户账户的情况
+- 注册计划任务 `GameGuard` 和 `GameGuardEnforcer`
+- 在开始菜单放入「游戏时间守护 - 家长设置」
+- 自动打开家长设置。设好规则后点「保存」；第一次保存时会要求设置家长密码
 
-这不是必须的。标准账户会让上面那些绕过更难做到。不需要微软账号。
+安装完成后，请登录孩子的账户，确认右下角出现时钟图标。
 
-## 给孩子建一个本地标准账户
+### 两种账户怎么选
 
-不需要微软账号。
+**孩子直接用管理员账户（最简单）**  
+安装时选 Y，并设置家长密码。管理员权限很大，懂电脑的孩子仍可能用任务管理器结束程序（大约 1 分钟内会自动重新启动），或删掉计划任务。安装完成后，建议把安装文件夹（含 `uninstall.bat`）删掉，或拷到 U 盘带走。
 
-1. 用家长的管理员账户登录。
-2. 打开「设置 → 账户 → 其他用户」（Windows 10 里可能叫「家庭和其他用户」）。
-3. 选择「将其他人添加到这台电脑」。
-4. 点「我没有这个人的登录信息」。
-5. 点「添加一个没有 Microsoft 帐户的用户」。
-6. 写下孩子的用户名和密码。
-7. 账户类型选 **标准用户**，不要选管理员。
-8. 注销，用孩子的账户登录一次。右下角应出现游戏时间守护的图标。
-9. 如果这个账户已经是管理员：仍在「其他用户」里打开它，把账户类型改成标准用户。
+**孩子使用单独的标准用户账户（更稳妥）**  
+在「设置 → 账户 → 其他用户」里添加账户，类型选「标准用户」。家长账户设好 Windows 密码，不要告诉孩子。安装时选 N。标准用户通常没有权限卸载或改动本工具。
 
-Windows 专业版也可以用 `lusrmgr.msc`：新建本地用户，不要把它加入 Administrators。家庭版没有这个管理器，用上面的设置步骤即可。
+## 只编译、不安装
 
-## 安装
+在源码目录运行：
 
-1. 用家长的管理员账户运行 `GameTimeGuard-Setup-0.2.0.exe`。
-2. 看完安装前说明，设一个家长密码。建议 8 位以上，不要用孩子知道的生日。
-3. 确认默认规则：周日 180 分钟，其余 120 分钟，先启用 Steam、WeGame、三角洲行动。
-4. 装好后，服务 `GameTimeGuard` 以 LocalSystem 自动运行。每个用户登录时都会打开托盘图标。
+```bat
+build.bat
+```
 
-托盘图标可以看今天还剩多久、打开设置、申请临时加时。关掉图标不会停止保护，服务过一会儿会再打开它。
+成功后会在同一目录生成 `GameGuard.exe`。`build.bat` 会优先使用：
 
-设置里可以改每天的分钟数、允许时段、要管哪些平台、自定义游戏，以及家长密码。临时加时和解除「时间被改动」的锁定也在这里，都要密码。
+```text
+%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+```
 
-卸载同样要家长密码。安装程序会先弹出验证，密码不对就停在那里。
+找不到 64 位编译器时，再尝试 32 位目录下的 `csc.exe`。编译参数包含 `/codepage:65001`，以便正确处理源文件里的中文界面文字。
 
-## 从以前的 PowerShell 脚本迁过来
+## 日常使用
 
-以前是计划任务每分钟以 SYSTEM 跑一段脚本：看到 Steam、WeGame 或三角洲行动就给 `usage.json` 加一分钟，用完就结束进程；另一个用户级任务负责弹「还剩 5 分钟」和「时间到了」。
+- **孩子查看剩余时间：** 右键托盘图标 →「查看今日详情」，或双击图标。
+- **家长改规则或加时：** 在孩子账户里右键托盘图标 →「家长设置 / 临时加时」。Windows 会弹出管理员确认；标准用户需要输入管理员密码，然后再输入家长密码。也可以从开始菜单打开「游戏时间守护 - 家长设置」。
+- **今日加时：** 在「今日加时」页填写分钟数。只对当天有效；填负数可以扣回时间。
+- **退出程序：** 右键托盘图标 →「退出（需要家长密码）」。退出后今天不再限制，明天 0 点自动恢复。
+- **设置何时生效：** 保存后几秒钟就会生效，不必重启。
+- **家长账户里双击 `GameGuard.exe`：** 若该账户在「不受限制的账户」里，不会出现托盘图标，程序会询问是否打开家长设置。要看实际限制效果，请登录孩子的账户；或临时把自己从豁免列表里删掉。
 
-装上本程序后，请把那两个计划任务禁用或删除，否则两套东西会各算各的、可能连续关两次游戏。
+### 添加新游戏
 
-1. 打开「任务计划程序」。
-2. 找到每分钟运行、运行身份是 SYSTEM、会去结束游戏的那个任务。
-3. 找到用户登录时弹出提醒的那个任务。
-4. 先禁用，确认新图标和剩余时间正常后，再删除。
-5. 旧的 `usage.json` 不会导入。从安装当天重新计算。
+最简单的办法：家长设置 →「游戏识别」→「自动扫描本机游戏」，勾选后添加，再点保存。
 
-## 它怎么防着绕过
+也可以手动添加：
 
-正路只有家长密码。其余路径会尽量失败，失败不了就留下记录并补记账。
+1. 让孩子打开那个游戏。
+2. 按 `Ctrl+Shift+Esc` 打开任务管理器，到「详细信息」里看 `.exe` 名字。
+3. 在「游戏进程名」里加一行，保存。
 
-- **改系统时间。** 服务用包含睡眠时间的单调时钟（`QueryInterruptTime`）推进「可信时间」。同一段开机里把时钟往前拨，不会直接进入下一天；往回拨超过大约 3 分钟，今天的额度按已用完处理，并写入异常记录。能联网时对照阿里云、腾讯和 Windows 的时间服务器。
-- **删掉或改掉记录。** 配置、用量和异常记录有三份签名副本：`C:\ProgramData\GameTimeGuard`、注册表 `HKLM\SOFTWARE\GameTimeGuard`，以及 SYSTEM 配置目录下的一份隐藏副本。删掉一份会从另外两份恢复。目录所有权归 SYSTEM，管理员默认不能改、不能删，除非先取得所有权。
-- **停服务、结束进程。** 服务的安全描述符不把停止、删除和改配置交给管理员。进程拒绝普通的结束和挂起请求，但不会把自己标成关键进程，所以不会因此蓝屏。看门狗服务和每分钟的 SYSTEM 计划任务会把被删掉的主服务装回去。任务管理器如果带调试权限，仍可能结束进程；进程一停，下次启动会按中断时长补记。
-- **卸载和退出。** 要家长密码。密码正确后，服务会放开大约十分钟的停止权限，安装程序才能卸掉。
+Minecraft Java 版的进程名是 `javaw.exe`，很多其他 Java 程序也用这个名字，需要时再自行添加。
 
-仍然防不住的事：
+## 卸载
 
-- 管理员取得所有权、改掉上面的权限，并且把主服务、看门狗和计划任务一起删掉。
-- 关机后在 BIOS 里把日期往后拨，并且断开网络让校时失败，有可能进入下一天。
-- 把游戏整个拷到一个没有特征的目录，而且文件没有对应发行方的签名。把那个文件夹加进「自定义游戏」即可。只加某个 exe 的话，改名就能躲开。
+右键 `uninstall.bat`，选择「以管理员身份运行」。脚本会删除计划任务、结束进程、移除程序目录和开始菜单快捷方式，并询问是否同时删除配置和游戏记录。
 
-解除锁定后，今天已经扣掉的时间不会回来。如果一解除又被锁上，先到 Windows 设置里打开「自动设置时间」，联网校时，再解除。之后如果还想玩，用临时加时。
+卸载**不要求**家长密码。孩子若能用管理员身份运行卸载脚本，就可以卸掉本工具。这也是更建议给孩子使用标准用户账户的原因之一。
 
-## 数据放在哪
+## 文件放在哪
 
 | 内容 | 位置 |
 | --- | --- |
-| 配置、用量、状态 | `C:\ProgramData\GameTimeGuard` |
-| 签名密钥 | 同目录下的 `secrets`，注册表，以及隐藏副本 |
-| 异常记录 | 上面三处里的 `tamper-log.json`，只追加 |
-| 隐藏副本 | `C:\Windows\System32\config\systemprofile\AppData\Local\GameTimeGuard` |
-| 服务日志 | `C:\ProgramData\GameTimeGuard\logs\service.log` |
-| 家长自定义规则 | `C:\ProgramData\GameTimeGuard\platforms.json`（没有这个文件就用安装目录里的） |
+| 程序 | `C:\Program Files\GameGuard\GameGuard.exe` |
+| 配置 | `C:\ProgramData\GameGuard\config.ini`（普通用户只读） |
+| 用时、暂停状态、游戏记录 | `C:\ProgramData\GameGuard\usage\` |
+| 用时记录的另一份副本 | 当前用户注册表 `HKCU\Software\GameGuard` |
+| 开始菜单快捷方式 | 「游戏时间守护 - 家长设置」 |
 
-`status.json` 只是方便查看的状态，不算数。改它不会增加游戏时间。
+请通过家长设置修改规则。直接改 `config.ini` 会导致签名校验失败，程序会回到默认规则。
 
-## 忘记密码或配置损坏
+## 常见问题与注意事项
 
-没有后门。请家长用自己的管理员账户：
+**提示找不到 `csc.exe`。**  
+打开「启用或关闭 Windows 功能」，勾选 .NET Framework 4.8，然后重新运行 `build.bat` 或 `install.bat`。
 
-1. 以管理员打开命令提示符。
-2. `sc stop GameTimeGuard`，然后 `sc delete GameTimeGuard`。
-3. 删除 `C:\ProgramData\GameTimeGuard`。
-4. 删除注册表 `HKEY_LOCAL_MACHINE\SOFTWARE\GameTimeGuard`。
-5. 删除 `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` 里的 `GameTimeGuard`。
-6. 再运行安装包，重新设置密码。
+**安装时提示需要管理员。**  
+必须右键脚本，选择「以管理员身份运行」。普通双击没有足够权限复制到 `Program Files`、写 `ProgramData` 和注册计划任务。
 
-这样做会清掉原来的使用记录。
+**看不到托盘图标。**  
+先确认当前登录的是被限制的孩子账户。Windows 11 常把图标收进任务栏右侧的 `^`。若程序已在运行，再次双击会提示图标位置。
 
-## 在 Windows 上自己编译安装包
+**时间到了但游戏没被关掉。**  
+带反作弊的游戏往往以管理员权限运行，普通托盘进程可能关不掉，这时由 `GameGuardEnforcer` 负责关闭。若反作弊连系统也挡住，默认会在约 20 秒后注销当前账户；可在「平台与账户」里关掉这个选项。
 
-需要 .NET 8 SDK、Inno Setup 6，以及 64 位 Windows。
+**孩子用任务管理器结束了本工具。**  
+计划任务大约 1 分钟内会重新启动，这段时间最多少计 1～2 分钟。若要彻底禁止，可用组策略禁用孩子账户的任务管理器。
 
-```powershell
-.\build\publish.ps1
-```
+**全屏游戏挡住了提醒。**  
+独占全屏时弹窗可能被盖住，所以同时会播放提示音。时间到后游戏仍会被关闭。
 
-脚本会跑测试、发布两个自包含单文件（家长不需要另外装运行时），并在装了 Inno Setup 时生成：
+**哪些情况管不到。**  
+浏览器里的网页游戏、手机游戏不在管理范围内。可以配合微软自带的「Microsoft 家庭安全（Family Safety）」一起使用。
 
-`artifacts\installer\GameTimeGuard-Setup-0.1.0.exe`
+**用时被清零了。**  
+若同时删掉用时记录文件和注册表记录，当天用时可能被清零。可在「今日加时」里填负数扣回来，游戏记录（`.log`）里也能看出关闭过哪些进程。
 
-只编译、不打包：
+**忘记家长密码。**  
+没有后门。需要以管理员身份卸载，并在卸载时选择删除配置和游戏记录，然后重新安装、重新设置密码。
 
-```powershell
-dotnet test GameTimeGuard.sln -c Release
-dotnet publish src\GameTimeGuard.Service -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts\publish\service
-dotnet publish src\GameTimeGuard.Tray -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts\publish\tray
-```
+**从本仓库以前的 GameTimeGuard 服务版迁过来。**  
+旧版是 LocalSystem 服务加独立托盘程序，和新版的计划任务方案不能同时开着。请先卸载旧版（或停掉 `GameTimeGuard` 服务、看门狗和相关计划任务），再运行新的 `install.bat`。旧的用量记录不会导入。
 
-手动安装服务时，还要自己执行：
+## 仓库里有什么
 
 ```text
-sc create GameTimeGuard binPath= "C:\Program Files\GameTimeGuard\GameTimeGuard.Service.exe" start= auto obj= LocalSystem
-sc failure GameTimeGuard reset= 86400 actions= restart/5000/restart/5000/restart/5000
-sc failureflag GameTimeGuard 1
-sc start GameTimeGuard
+GameGuard.cs         全部程序代码（WinForms 界面、托盘监控、SYSTEM 执行者）
+build.bat            用系统自带 csc.exe 编译 GameGuard.exe
+install.bat          编译（如需要）、安装、注册计划任务并打开家长设置
+register_task.ps1    创建 GameGuard 与 GameGuardEnforcer 计划任务
+uninstall.bat        卸载程序和计划任务
+README.txt           随安装包一起看的简要说明
+README.md            本文件
+LICENSE              MIT
 ```
 
-`sc` 的等号后面必须有一个空格。
-
-安装脚本自带简体中文语言文件 `installer/ChineseSimplified.isl`。它来自 [Inno Setup 官方翻译](https://jrsoftware.org/files/istrans/)，许可证和出处写在 `installer/ChineseSimplified.isl.license.txt`。安装好的 Inno Setup 6 并不自带这个文件，所以不要改回 `compiler:Languages\...`。
-
-GitHub Actions 在 `windows-latest` 上跑测试、编译安装包。推送 `v*` 标签（例如 `v0.1.0`）时，会把安装包挂到对应的 Release。
-
-## 程序是怎么分成几块的
-
-```text
-托盘程序 GameTimeGuard.Tray        每个登录用户一个，负责提醒和设置
-        │  命名管道 \\.\pipe\GameTimeGuard
-        ▼
-服务 GameTimeGuard                 LocalSystem，大约每 5 秒看一次进程
-        │
-        ├─ GameTimeGuard.Core       配额、时段、可信时钟、规则、签名
-        ├─ 结束已匹配的游戏进程
-        └─ 签名后的文件 + 注册表副本
-```
-
-`GameTimeGuard.Core` 不依赖 Windows。配额、换日、时段、拨时钟、规则匹配和签名都有单元测试，在 Linux 上就能跑：
-
-```bash
-dotnet test tests/GameTimeGuard.Core.Tests -c Release
-```
-
-要加一个平台，看 [rules/README.md](rules/README.md)。
-
-## 这台开发环境没能在真实 Windows 上跑过的部分
-
-核心库的单元测试已经在 Linux 上通过。服务和托盘工程也用 `EnableWindowsTargeting` 交叉编译通过了，但没有在 Windows 上启动。
-
-还没有在真实 Windows 上验证：
-
-- 服务安装、失败自动重启、目录和注册表的 ACL
-- 实际枚举进程、读取路径和数字签名，以及结束进程
-- 命名管道、托盘图标、设置窗口、首次向导和弹出提醒
-- 从服务往用户会话里拉起托盘
-- 服务和进程的访问权限、看门狗、每分钟计划任务
-- 服务中断后的补记（进程启动时间、有没有人登录）
-- DPAPI 加密的邮箱口令和真正发出的 SMTP 邮件
-- 联网校时（报文解析有测试，真正的 UDP 请求没有）
-- Inno Setup 安装包从安装到卸载的整段过程
-
-请在一台 Windows 10 或 11 的 64 位电脑上，用家长账户走一遍安装、设密码、开一个受管控的游戏、等额度减少、再用卸载密码卸掉。
-
-## 0.1 先不做
-
-- 手机远程开关或加时
-- 每周报告
-- 每个孩子单独的额度
-- 网页游戏和视频网站
-
-## English
-
-GameTimeGuard is a small Windows parental-control tool for game time. A LocalSystem service meters play against one shared daily quota and optional time windows, then closes matching games after a 30-second warning. A per-user tray app shows the remaining time and a password-protected settings window.
-
-The parent password is the only intended way to pause, stop, exit, uninstall, or change settings. The service keeps running when a parent stops protection, so it can be resumed from the Start menu. Other ways of stopping it are blocked where practical. A determined administrator can still take ownership or use a debug privilege; that is logged, and the missing time is charged on the next start. The child's account does not have to be a standard user.
-
-Core policy (quota, day rollover, time windows, clock tampering, rule matching, HMAC) lives in `GameTimeGuard.Core` and is covered by unit tests. The service, tray UI, and Inno Setup installer target Windows and were cross-compiled, not run, in the environment that produced this tree. `.\build\publish.ps1` on Windows builds a self-contained installer. Tag `v*` publishes that installer to a GitHub Release.
+源文件按 Windows 习惯保存：脚本和 C# 使用 CRLF；含中文的 `GameGuard.cs`、`register_task.ps1`、`README.txt` 使用带 BOM 的 UTF-8；`.bat` 不带 BOM，并在开头执行 `chcp 65001`，避免 `cmd.exe` 把中文显示成乱码。
