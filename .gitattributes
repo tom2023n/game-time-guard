@@ -1,0 +1,12 @@
+# Windows 脚本和 C# 源文件保持 CRLF，避免 cmd / PowerShell / csc 处理异常
+* text=auto
+*.cs text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.txt text eol=crlf
+*.md text eol=lf
+*.yml text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+LICENSE text eol=lf

@@ -1,14 +1,22 @@
-bin/
-obj/
-artifacts/
-TestResults/
-*.user
-*.suo
+# 编译产物
+*.exe
+*.pdb
+*.dll
+*.mdb
+
+# 本地运行时、配置和用时数据
+config.ini
+usage/
+*.dat
+*.log
+*.state
+*.pause
+
+# 编辑器与系统杂项
 .vs/
 .idea/
-*.DotSettings.user
-publish/
-*.exe
-!installer/**/*.ico
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
 .DS_Store
-*.log
